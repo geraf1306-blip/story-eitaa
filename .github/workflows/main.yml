@@ -25,11 +25,15 @@ jobs:
       - name: Build Debug APK
         run: gradle assembleDebug
 
-      - name: Rename APK with Version
-        run: cp app/build/outputs/apk/debug/app-debug.apk StoryEitaa-v2.4.0.apk
+      - name: Detect Version & Rename APK
+        id: ver
+        run: |
+          VER=$(grep -oP 'versionName\s*=\s*"\K[^"]+' app/build.gradle.kts)
+          echo "version=$VER" >> $GITHUB_OUTPUT
+          cp app/build/outputs/apk/debug/app-debug.apk "StoryEitaa-v${VER}.apk"
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
-          name: StoryEitaa-v2.4.0
-          path: StoryEitaa-v2.4.0.apk
+          name: StoryEitaa-v${{ steps.ver.outputs.version }}
+          path: StoryEitaa-v${{ steps.ver.outputs.version }}.apk
