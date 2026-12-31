@@ -38,7 +38,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        title = "استوری ایتا (v3.0.0)"
+        title = "استوری ایتا (v3.1.0)"
 
         handleIncomingShare(intent)
 
@@ -51,9 +51,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         val guideTv = TextView(this).apply {
-            text = "۱. ابتدا سرویس «دسترسی‌پذیری» را یک‌بار روشن کنید تا یوزرنیم و لینک دقیق استوری خودکار برداشته شود.\n" +
+            text = "۱. ابتدا سرویس «دسترسی‌پذیری» را روشن کنید تا آدرس پیج خودکار از صفحه استوری خوانده شود.\n" +
                     "۲. توکن ایتایار و آیدی عددی کانال را ذخیره کرده و پنل شناور را شروع کنید.\n" +
-                    "۳. پس از عکاسی یا پایان ضبط، برنامه خودش لینک استوری را کپی می‌کند و هر دو لینک (پیج و استوری) را با تاریخ شمسی آماده می‌سازد."
+                    "۳. پس از عکاسی یا پایان ضبط، کپشن با آدرس پیج و تاریخ شمسی آماده ارسال است."
             textSize = 13.5f
             setPadding(0, 0, 0, (14 * density).toInt())
         }
@@ -224,9 +224,9 @@ class MainActivity : AppCompatActivity() {
     private fun refreshAccessibilityButton() {
         val active = StoryAccessibilityService.isEnabled()
         accStatusBtn?.text = if (active) {
-            "✅ سرویس خواندن خودکار لینک فعال است"
+            "✅ سرویس خواندن خودکار آدرس پیج فعال است"
         } else {
-            "🔗 فعال‌سازی خواندن خودکار لینک استوری (کلیک کنید)"
+            "🔗 فعال‌سازی خواندن خودکار آدرس پیج (کلیک کنید)"
         }
     }
 

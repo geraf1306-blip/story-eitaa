@@ -2,8 +2,6 @@ package ir.storytoeitaa.app
 
 import android.accessibilityservice.AccessibilityService
 import android.graphics.Rect
-import android.os.Handler
-import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 
@@ -19,8 +17,18 @@ class StoryAccessibilityService : AccessibilityService() {
         fun isEnabled(): Boolean = instance != null
     }
 
-    private val handler = Handler(Looper.getMainLooper())
-    private val usernameRegex = Regex("""^[a-zA-Z0-9._]{2,30}$""")
+    private val tokenRegex = Regex("""[a-zA-Z0-9][a-zA-Z0-9._]{1,29}""")
+    private val timeOnlyRegex = Regex("""^\d+[smhdw]$""", RegexOption.IGNORE_CASE)
+    private val digitsOnlyRegex = Regex("""^\d+$""")
+
+    private val ignoredWords = setOf(
+        "instagram", "reels", "reel", "story", "stories", "live", "sponsored",
+        "ad", "ads", "close", "more", "options", "share", "send", "message",
+        "reply", "mute", "unmute", "verified", "follow", "following", "audio",
+        "original", "music", "highlight", "highlights", "profile", "picture",
+        "photo", "video", "camera", "search", "home", "explore", "shop", "paid",
+        "partnership", "see", "translation", "view", "all", "new", "just", "now"
+    )
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -29,8 +37,9 @@ class StoryAccessibilityService : AccessibilityService() {
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
         val pkg = event?.packageName?.toString().orEmpty()
-        if (!pkg.contains("instagram", ignoreCase = true)) return
-        detectUsernameFromActiveWindow()
+        if (pkg.contains("instagram", ignoreCase = true)) {
+            detectUsernameFromInstagram()
+        }
     }
 
     override fun onInterrupt() {}
@@ -40,46 +49,84 @@ class StoryAccessibilityService : AccessibilityService() {
         super.onDestroy()
     }
 
-    fun detectUsernameFromActiveWindow(): String {
-        val root = rootInActiveWindow ?: return lastDetectedUsername
-        val pkg = root.packageName?.toString().orEmpty()
-        if (!pkg.contains("instagram", ignoreCase = true)) return lastDetectedUsername
+    private fun findInstagramRoot(): AccessibilityNodeInfo? {
+        try {
+            windows?.forEach { w ->
+                val r = w.root
+                if (r != null && r.packageName?.toString()?.contains("instagram", ignoreCase = true) == true) {
+                    return r
+                }
+            }
+        } catch (_: Exception) {
+        }
+        val active = rootInActiveWindow
+        if (active != null && active.packageName?.toString()?.contains("instagram", ignoreCase = true) == true) {
+            return active
+        }
+        return null
+    }
+
+    private fun extractCandidate(raw: String): String? {
+        if (raw.isBlank()) return null
+        val matches = tokenRegex.findAll(raw)
+        for (m in matches) {
+            val cand = m.value.trim('.')
+            if (cand.length < 2) continue
+            val lower = cand.lowercase()
+            if (lower in ignoredWords) continue
+            if (timeOnlyRegex.matches(lower)) continue
+            if (digitsOnlyRegex.matches(lower)) continue
+            return cand
+        }
+        return null
+    }
+
+    fun detectUsernameFromInstagram(): String {
+        val root = findInstagramRoot() ?: return lastDetectedUsername
 
         val dm = resources.displayMetrics
-        val topZoneLimit = (dm.heightPixels * 0.22f).toInt()
+        val topZoneLimit = (dm.heightPixels * 0.25f).toInt()
         val rect = Rect()
 
         var bestById: String? = null
         var bestTopText: String? = null
+        var bestTopDesc: String? = null
 
         val queue = ArrayDeque<AccessibilityNodeInfo>()
         queue.add(root)
         var visited = 0
 
-        while (queue.isNotEmpty() && visited < 220) {
+        while (queue.isNotEmpty() && visited < 350) {
             val node = queue.removeFirst()
             visited++
 
-            val text = node.text?.toString()?.trim().orEmpty()
             val id = node.viewIdResourceName?.lowercase().orEmpty()
+            val text = node.text?.toString()?.trim().orEmpty()
+            val desc = node.contentDescription?.toString()?.trim().orEmpty()
 
-            if (text.isNotEmpty() && !text.contains(" ")) {
-                val candidate = text.removePrefix("@")
-                if (usernameRegex.matches(candidate) &&
-                    candidate.lowercase() !in setOf("instagram", "reels", "story", "stories", "live", "sponsored", "ad", "close")
-                ) {
-                    if (id.contains("reel_viewer_title") ||
-                        id.contains("header_username") ||
-                        id.contains("row_feed_photo_profile_name") ||
-                        id.contains("username")
-                    ) {
-                        bestById = candidate
-                        break
-                    }
-                    node.getBoundsInScreen(rect)
-                    if (rect.top in 1..topZoneLimit && bestTopText == null) {
-                        bestTopText = candidate
-                    }
+            val isHeaderId = id.contains("reel_viewer_title") ||
+                id.contains("header_username") ||
+                id.contains("row_feed_photo_profile_name") ||
+                id.contains("username") ||
+                id.contains("profile_name")
+
+            if (isHeaderId) {
+                val cand = extractCandidate(text) ?: extractCandidate(desc)
+                if (cand != null) {
+                    bestById = cand
+                    break
+                }
+            }
+
+            node.getBoundsInScreen(rect)
+            if (rect.top in 0..topZoneLimit && rect.bottom > 0) {
+                if (bestTopText == null && text.isNotEmpty()) {
+                    val cand = extractCandidate(text)
+                    if (cand != null) bestTopText = cand
+                }
+                if (bestTopDesc == null && desc.isNotEmpty()) {
+                    val cand = extractCandidate(desc)
+                    if (cand != null) bestTopDesc = cand
                 }
             }
 
@@ -88,179 +135,10 @@ class StoryAccessibilityService : AccessibilityService() {
             }
         }
 
-        val found = bestById ?: bestTopText
+        val found = bestById ?: bestTopText ?: bestTopDesc
         if (!found.isNullOrBlank()) {
             lastDetectedUsername = found
         }
         return lastDetectedUsername
-    }
-
-    /**
-     * Automatically clicks Instagram Story Share/Send (or More) -> clicks "Copy link"
-     * so the exact story URL is copied to clipboard without manual taps.
-     */
-    fun autoCopyStoryLink(onFinished: (username: String, clickedCopy: Boolean) -> Unit) {
-        val detectedUser = detectUsernameFromActiveWindow()
-        val root = rootInActiveWindow
-        val pkg = root?.packageName?.toString().orEmpty()
-        if (root == null || !pkg.contains("instagram", ignoreCase = true)) {
-            onFinished(detectedUser, false)
-            return
-        }
-
-        // Step 1: Click Share/Send button (or More button)
-        val shareNode = findShareOrMoreButton(root)
-        if (shareNode == null) {
-            onFinished(detectedUser, false)
-            return
-        }
-
-        clickNodeOrParent(shareNode)
-
-        // Step 2: Wait for bottom sheet and click "Copy link"
-        handler.postDelayed({
-            val copyNode = findCopyLinkInAllWindows()
-            if (copyNode != null) {
-                clickNodeOrParent(copyNode)
-                handler.postDelayed({
-                    // If bottom sheet is still open, close it cleanly
-                    if (findCopyLinkInAllWindows() != null) {
-                        performGlobalAction(GLOBAL_ACTION_BACK)
-                    }
-                    handler.postDelayed({
-                        onFinished(detectedUser, true)
-                    }, 180)
-                }, 380)
-            } else {
-                // Retry once more in case sheet animated slowly
-                handler.postDelayed({
-                    val retryCopy = findCopyLinkInAllWindows()
-                    if (retryCopy != null) {
-                        clickNodeOrParent(retryCopy)
-                        handler.postDelayed({
-                            if (findCopyLinkInAllWindows() != null) {
-                                performGlobalAction(GLOBAL_ACTION_BACK)
-                            }
-                            handler.postDelayed({
-                                onFinished(detectedUser, true)
-                            }, 180)
-                        }, 380)
-                    } else {
-                        performGlobalAction(GLOBAL_ACTION_BACK)
-                        handler.postDelayed({
-                            onFinished(detectedUser, false)
-                        }, 200)
-                    }
-                }, 420)
-            }
-        }, 550)
-    }
-
-    private fun findShareOrMoreButton(root: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-        val queue = ArrayDeque<AccessibilityNodeInfo>()
-        queue.add(root)
-        var visited = 0
-        var shareFallback: AccessibilityNodeInfo? = null
-        var moreFallback: AccessibilityNodeInfo? = null
-
-        while (queue.isNotEmpty() && visited < 260) {
-            val node = queue.removeFirst()
-            visited++
-
-            val cls = node.className?.toString().orEmpty()
-            val isEditText = cls.contains("EditText", ignoreCase = true)
-            if (!isEditText) {
-                val id = node.viewIdResourceName?.lowercase().orEmpty()
-                val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
-                val txt = node.text?.toString()?.lowercase().orEmpty()
-
-                if (id.contains("toolbar_share") ||
-                    id.contains("share_button") ||
-                    id.contains("direct_share") ||
-                    id.contains("story_share") ||
-                    id.contains("send_button")
-                ) {
-                    return node
-                }
-
-                if ((desc == "share" || desc == "send" || desc.contains("share") ||
-                        desc.contains("اشتراک") || desc == "ارسال" || txt == "ارسال") &&
-                    !desc.contains("message") && !desc.contains("پیام")
-                ) {
-                    if (shareFallback == null) shareFallback = node
-                }
-
-                if (id.contains("reel_viewer_menu") ||
-                    id.contains("menu_button") ||
-                    desc == "more" || desc == "more options" || desc.contains("بیشتر")
-                ) {
-                    if (moreFallback == null) moreFallback = node
-                }
-            }
-
-            for (i in 0 until node.childCount) {
-                node.getChild(i)?.let { queue.add(it) }
-            }
-        }
-
-        return shareFallback ?: moreFallback
-    }
-
-    private fun findCopyLinkInAllWindows(): AccessibilityNodeInfo? {
-        val roots = mutableListOf<AccessibilityNodeInfo>()
-        rootInActiveWindow?.let { roots.add(it) }
-        try {
-            windows?.forEach { w ->
-                w.root?.let { r ->
-                    if (roots.none { it == r }) roots.add(r)
-                }
-            }
-        } catch (_: Exception) {}
-
-        var softMatch: AccessibilityNodeInfo? = null
-
-        for (root in roots) {
-            val queue = ArrayDeque<AccessibilityNodeInfo>()
-            queue.add(root)
-            var visited = 0
-            while (queue.isNotEmpty() && visited < 280) {
-                val node = queue.removeFirst()
-                visited++
-
-                val txt = node.text?.toString()?.trim()?.lowercase().orEmpty()
-                val desc = node.contentDescription?.toString()?.trim()?.lowercase().orEmpty()
-                val combined = "$txt $desc"
-
-                if (combined.contains("copy link") ||
-                    combined.contains("کپی لینک") ||
-                    combined.contains("کپی پیوند") ||
-                    combined.contains("رونوشت")
-                ) {
-                    return node
-                }
-
-                if (txt == "link" || desc == "link" || txt == "لینک" || txt == "پیوند") {
-                    if (softMatch == null) softMatch = node
-                }
-
-                for (i in 0 until node.childCount) {
-                    node.getChild(i)?.let { queue.add(it) }
-                }
-            }
-        }
-        return softMatch
-    }
-
-    private fun clickNodeOrParent(node: AccessibilityNodeInfo): Boolean {
-        var cur: AccessibilityNodeInfo? = node
-        var depth = 0
-        while (cur != null && depth < 5) {
-            if (cur.isClickable) {
-                return cur.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-            }
-            cur = cur.parent
-            depth++
-        }
-        return node.performAction(AccessibilityNodeInfo.ACTION_CLICK)
     }
 }

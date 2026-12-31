@@ -1,13 +1,9 @@
 package ir.storytoeitaa.app
 
-import android.content.ClipboardManager
 import android.content.Context
 import java.util.Calendar
 
 object CaptionBuilder {
-    private val storyRegex = Regex("""https?://(?:www\.|m\.)?instagram\.com/stories/([^/?#\s]+)/(\d+)""", RegexOption.IGNORE_CASE)
-    private val profileRegex = Regex("""https?://(?:www\.|m\.)?instagram\.com/([^/?#\s]+)""", RegexOption.IGNORE_CASE)
-    private val anyInstaUrlRegex = Regex("""https?://(?:www\.|m\.)?instagram\.com/[^\s]+""", RegexOption.IGNORE_CASE)
 
     fun toPersianDigits(input: String): String {
         val persian = charArrayOf('۰', '۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '۹')
@@ -52,59 +48,18 @@ object CaptionBuilder {
         return Triple(jy, jm, jd)
     }
 
-    fun extractUrlFromClipboardOrSaved(ctx: Context): String {
-        try {
-            val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-            val clipText = cm?.primaryClip?.getItemAt(0)?.coerceToText(ctx)?.toString()?.trim().orEmpty()
-            val match = anyInstaUrlRegex.find(clipText)
-            if (match != null) {
-                val found = match.value.trim()
-                Prefs.setLastStoryUrl(ctx, found)
-                return found
-            }
-        } catch (_: Exception) {
-        }
-        return Prefs.getLastStoryUrl(ctx)
-    }
-
-    fun buildCaptionFromUrl(rawInput: String, fallbackUsername: String = ""): String {
+    fun buildCaptionForUsername(usernameInput: String): String {
         val dateStr = getTodayJalaliPersian()
-        val trimmed = rawInput.trim()
-        val rawUrl = anyInstaUrlRegex.find(trimmed)?.value?.trim() ?: trimmed
-
-        val storyMatch = storyRegex.find(rawUrl)
-        if (storyMatch != null) {
-            val username = storyMatch.groupValues[1]
-            val storyId = storyMatch.groupValues[2]
-            val cleanStoryUrl = "https://www.instagram.com/stories/$username/$storyId/"
-            return "📌 استوری از صفحه www.instagram.com/$username\n🗓 تاریخ: $dateStr\n🔗 لینک استوری: $cleanStoryUrl"
-        }
-
-        val profileMatch = profileRegex.find(rawUrl)
-        val urlUsername = profileMatch?.groupValues?.get(1)?.takeIf {
-            it !in setOf("stories", "p", "reel", "reels", "explore", "s")
-        }
-
-        val user = urlUsername ?: fallbackUsername.trim().removePrefix("@").takeIf { it.isNotBlank() }
-
-        return if (user != null) {
-            val cleanLink = if (rawUrl.contains("instagram.com", ignoreCase = true)) {
-                rawUrl.substringBefore("?")
-            } else {
-                "https://www.instagram.com/stories/$user/"
-            }
-            "📌 استوری از صفحه www.instagram.com/$user\n🗓 تاریخ: $dateStr\n🔗 لینک استوری: $cleanLink"
-        } else if (rawUrl.isNotBlank()) {
-            val cleanLink = rawUrl.substringBefore("?")
-            "📌 استوری اینستاگرام\n🗓 تاریخ: $dateStr\n🔗 لینک استوری: $cleanLink"
+        val user = usernameInput.trim().removePrefix("@")
+        return if (user.isNotBlank()) {
+            "📌 استوری از صفحه www.instagram.com/$user\n🗓 تاریخ: $dateStr\n🔗 لینک استوری: https://www.instagram.com/stories/$user/"
         } else {
-            "📌 استوری از صفحه www.instagram.com/\n🗓 تاریخ: $dateStr\n🔗 لینک استوری: "
+            "📌 استوری از صفحه www.instagram.com/\n🗓 تاریخ: $dateStr\n🔗 لینک استوری: https://www.instagram.com/stories/"
         }
     }
 
-    fun buildDefaultCaption(ctx: Context, fallbackUsername: String = ""): String {
-        val rawUrl = extractUrlFromClipboardOrSaved(ctx)
-        val user = fallbackUsername.ifBlank { StoryAccessibilityService.lastDetectedUsername }
-        return buildCaptionFromUrl(rawUrl, user)
+    fun buildDefaultCaption(ctx: Context, detectedUsername: String = ""): String {
+        val user = detectedUsername.ifBlank { StoryAccessibilityService.lastDetectedUsername }
+        return buildCaptionForUsername(user)
     }
 }

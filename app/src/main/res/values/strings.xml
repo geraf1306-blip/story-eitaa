@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">استوری ایتا</string>
-    <string name="accessibility_desc">خواندن خودکار یوزرنیم پیج و کپی خودکار لینک استوری از اینستاگرام برای ساخت کپشن ایتا</string>
+    <string name="accessibility_desc">خواندن خودکار آدرس پیج از صفحه استوری اینستاگرام برای ساخت کپشن ایتا</string>
 </resources>
