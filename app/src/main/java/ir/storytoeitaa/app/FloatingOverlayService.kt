@@ -1,13 +1,16 @@
 package ir.storytoeitaa.app
 
+import android.Manifest
 import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -34,6 +37,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -43,6 +47,7 @@ class FloatingOverlayService : Service() {
     companion object {
         const val ACTION_START = "ACTION_START"
         const val ACTION_STOP = "ACTION_STOP"
+        const val ACTION_STOP_RECORDING = "ACTION_STOP_RECORDING"
         const val EXTRA_RESULT_CODE = "EXTRA_RESULT_CODE"
         const val EXTRA_RESULT_DATA = "EXTRA_RESULT_DATA"
         private const val CHANNEL_ID = "story_eitaa_overlay_channel"
@@ -57,19 +62,24 @@ class FloatingOverlayService : Service() {
     private var mediaRecorder: MediaRecorder? = null
     private var recordVirtualDisplay: VirtualDisplay? = null
     private var currentVideoFile: File? = null
-    private var recordBtnRef: TextView? = null
 
     private val handler = Handler(Looper.getMainLooper())
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_STOP) {
-            stopSelf()
-            return START_NOT_STICKY
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_STOP_RECORDING -> {
+                if (isRecording) stopRecording()
+                return START_STICKY
+            }
         }
 
-        startAsForeground()
+        startAsForeground(recording = false)
 
         val resultCode = intent?.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED) ?: Activity.RESULT_CANCELED
         @Suppress("DEPRECATION")
@@ -88,29 +98,56 @@ class FloatingOverlayService : Service() {
         return START_STICKY
     }
 
-    private fun startAsForeground() {
+    private fun buildNotification(recording: Boolean): Notification {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val ch = NotificationChannel(
                 CHANNEL_ID,
-                "پنل شناور استوری به ایتا",
+                "پنل شناور استوری ایتا",
                 NotificationManager.IMPORTANCE_LOW
             )
             val nm = getSystemService(NotificationManager::class.java)
             nm.createNotificationChannel(ch)
         }
 
-        val notif: Notification = NotificationCompat.Builder(this, CHANNEL_ID)
-            .setContentTitle("استوری به ایتا فعال است")
-            .setContentText("پنل شناور روی صفحه در حال اجراست")
+        val builder = NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_launcher)
             .setOngoing(true)
-            .build()
 
+        if (recording) {
+            val stopRecIntent = Intent(this, FloatingOverlayService::class.java).apply {
+                action = ACTION_STOP_RECORDING
+            }
+            val piFlags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            } else {
+                PendingIntent.FLAG_UPDATE_CURRENT
+            }
+            val stopPi = PendingIntent.getService(this, 101, stopRecIntent, piFlags)
+
+            builder.setContentTitle("🔴 در حال ضبط استوری...")
+                .setContentText("برای پایان ضبط و ارسال به ایتا اینجا بزنید")
+                .setContentIntent(stopPi)
+                .addAction(0, "⏹ توقف ضبط و ارسال", stopPi)
+        } else {
+            builder.setContentTitle("استوری ایتا فعال است")
+                .setContentText("پنل شناور آماده است")
+        }
+
+        return builder.build()
+    }
+
+    private fun startAsForeground(recording: Boolean) {
+        val notif = buildNotification(recording)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
         } else {
             startForeground(NOTIF_ID, notif)
         }
+    }
+
+    private fun updateNotification(recording: Boolean) {
+        val nm = getSystemService(NotificationManager::class.java)
+        nm.notify(NOTIF_ID, buildNotification(recording))
     }
 
     private fun showOverlay() {
@@ -119,39 +156,37 @@ class FloatingOverlayService : Service() {
 
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            val pad = (6 * density).toInt()
+            val pad = (4 * density).toInt()
             setPadding(pad, pad, pad, pad)
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#CC1A1A1A"))
-                cornerRadius = 14 * density
+                setColor(Color.parseColor("#E6F4F7FA"))
+                setStroke((1 * density).toInt(), Color.parseColor("#CCD6E0"))
+                cornerRadius = 16 * density
             }
         }
 
         val dragHandle = TextView(this).apply {
-            text = "≡ جابجایی"
-            setTextColor(Color.LTGRAY)
-            textSize = 11f
+            text = "≡"
+            setTextColor(Color.parseColor("#546E7A"))
+            textSize = 14f
             gravity = Gravity.CENTER
-            setPadding(8, 4, 8, 8)
+            setPadding(0, (1 * density).toInt(), 0, (2 * density).toInt())
         }
         container.addView(dragHandle)
 
-        val shotBtn = makePillButton("📸 اسکرین‌شات", "#B05B24", density) {
+        val shotBtn = makeIconButton("📸", "#FFF3E0", density) {
             captureScreenshot()
         }
-        val recBtn = makePillButton("🎥 ضبط استوری", "#245D83", density) {
-            toggleRecording()
+        val recBtn = makeIconButton("🎥", "#E3F2FD", density) {
+            if (!isRecording) startRecording()
         }
-        recordBtnRef = recBtn
-
-        val settingsBtn = makePillButton("⚙️ تنظیمات", "#555555", density) {
+        val settingsBtn = makeIconButton("⚙️", "#ECEFF1", density) {
             val i = Intent(this, MainActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             startActivity(i)
         }
-
-        val closeBtn = makePillButton("✕ بستن", "#333333", density) {
+        val closeBtn = makeIconButton("✕", "#FFEBEE", density) {
             stopSelf()
         }
 
@@ -168,7 +203,7 @@ class FloatingOverlayService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.END or Gravity.CENTER_VERTICAL
-            x = (12 * density).toInt()
+            x = (8 * density).toInt()
             y = 0
         }
 
@@ -200,24 +235,19 @@ class FloatingOverlayService : Service() {
         windowManager.addView(container, params)
     }
 
-    private fun makePillButton(label: String, colorHex: String, density: Float, onClick: () -> Unit): TextView {
+    private fun makeIconButton(icon: String, bgHex: String, density: Float, onClick: () -> Unit): TextView {
+        val size = (34 * density).toInt()
         return TextView(this).apply {
-            text = label
-            setTextColor(Color.WHITE)
-            textSize = 12f
+            text = icon
+            setTextColor(Color.parseColor("#263238"))
+            textSize = 15f
             gravity = Gravity.CENTER
-            val hPad = (12 * density).toInt()
-            val vPad = (8 * density).toInt()
-            setPadding(hPad, vPad, hPad, vPad)
             background = GradientDrawable().apply {
-                setColor(Color.parseColor(colorHex))
-                cornerRadius = 10 * density
+                setColor(Color.parseColor(bgHex))
+                cornerRadius = 12 * density
             }
-            val lp = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            )
-            lp.topMargin = (5 * density).toInt()
+            val lp = LinearLayout.LayoutParams(size, size)
+            lp.topMargin = (4 * density).toInt()
             layoutParams = lp
             setOnClickListener { onClick() }
         }
@@ -298,53 +328,67 @@ class FloatingOverlayService : Service() {
         }, 120)
     }
 
-    private fun toggleRecording() {
-        if (!isRecording) startRecording() else stopRecording()
-    }
-
     private fun startRecording() {
         val mp = mediaProjection
         if (mp == null) {
             Toast.makeText(this, "مجوز ضبط صفحه فعال نیست.", Toast.LENGTH_SHORT).show()
             return
         }
-        try {
-            val (rawW, rawH, dpi) = getScreenMetrics()
-            val width = (rawW / 2) * 2
-            val height = (rawH / 2) * 2
 
-            val outFile = File(cacheDir, "story_rec_${System.currentTimeMillis()}.mp4")
-            currentVideoFile = outFile
+        val hasAudioPerm = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
 
-            @Suppress("DEPRECATION")
-            val mr = MediaRecorder().apply {
-                setVideoSource(MediaRecorder.VideoSource.SURFACE)
-                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-                setOutputFile(outFile.absolutePath)
-                setVideoSize(width, height)
-                setVideoEncoder(MediaRecorder.VideoEncoder.H264)
-                setVideoEncodingBitRate(4_500_000)
-                setVideoFrameRate(30)
-                prepare()
+        // Hide floating overlay completely so it is NEVER in the recorded video
+        overlayView?.visibility = View.GONE
+
+        handler.postDelayed({
+            try {
+                val (rawW, rawH, dpi) = getScreenMetrics()
+                val width = (rawW / 2) * 2
+                val height = (rawH / 2) * 2
+
+                val outFile = File(cacheDir, "story_rec_${System.currentTimeMillis()}.mp4")
+                currentVideoFile = outFile
+
+                @Suppress("DEPRECATION")
+                val mr = MediaRecorder().apply {
+                    if (hasAudioPerm) {
+                        setAudioSource(MediaRecorder.AudioSource.MIC)
+                    }
+                    setVideoSource(MediaRecorder.VideoSource.SURFACE)
+                    setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                    setOutputFile(outFile.absolutePath)
+                    setVideoSize(width, height)
+                    setVideoEncoder(MediaRecorder.VideoEncoder.H264)
+                    if (hasAudioPerm) {
+                        setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                        setAudioEncodingBitRate(128_000)
+                        setAudioSamplingRate(44_100)
+                    }
+                    setVideoEncodingBitRate(4_500_000)
+                    setVideoFrameRate(30)
+                    prepare()
+                }
+
+                recordVirtualDisplay = mp.createVirtualDisplay(
+                    "StoryRecord",
+                    width, height, dpi,
+                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                    mr.surface, null, null
+                )
+
+                mr.start()
+                mediaRecorder = mr
+                isRecording = true
+                updateNotification(recording = true)
+            } catch (e: Exception) {
+                overlayView?.visibility = View.VISIBLE
+                Toast.makeText(this, "خطا در شروع ضبط: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
+                cleanupRecorder()
             }
-
-            recordVirtualDisplay = mp.createVirtualDisplay(
-                "StoryRecord",
-                width, height, dpi,
-                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                mr.surface, null, null
-            )
-
-            mr.start()
-            mediaRecorder = mr
-            isRecording = true
-            recordBtnRef?.text = "⏹ توقف و ارسال"
-            (recordBtnRef?.background as? GradientDrawable)?.setColor(Color.parseColor("#C62828"))
-            Toast.makeText(this, "ضبط استوری شروع شد...", Toast.LENGTH_SHORT).show()
-        } catch (e: Exception) {
-            Toast.makeText(this, "خطا در شروع ضبط: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
-            cleanupRecorder()
-        }
+        }, 150)
     }
 
     private fun stopRecording() {
@@ -354,8 +398,8 @@ class FloatingOverlayService : Service() {
         } catch (_: Exception) {
         }
         cleanupRecorder()
-        recordBtnRef?.text = "🎥 ضبط استوری"
-        (recordBtnRef?.background as? GradientDrawable)?.setColor(Color.parseColor("#245D83"))
+        updateNotification(recording = false)
+        overlayView?.visibility = View.VISIBLE
 
         if (file != null && file.exists() && file.length() > 0L) {
             saveFileToGallery(file, "video/mp4", isVideo = true)

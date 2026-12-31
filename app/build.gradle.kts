@@ -11,8 +11,8 @@ android {
         applicationId = "ir.storytoeitaa.app"
         minSdk = 26
         targetSdk = 33
-        versionCode = 1
-        versionName = "2.3.0"
+        versionCode = 2
+        versionName = "2.4.0"
     }
 
     buildTypes {

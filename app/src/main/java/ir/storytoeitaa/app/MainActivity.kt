@@ -1,6 +1,8 @@
 package ir.storytoeitaa.app
 
+import android.Manifest
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
@@ -12,7 +14,9 @@ import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -22,9 +26,15 @@ class MainActivity : AppCompatActivity() {
 
     private val scope = CoroutineScope(Dispatchers.Main + Job())
 
+    private val audioPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) {
+        launchProjectionIfReady()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        title = "استوری به ایتا (تنظیمات و اجرا)"
+        title = "استوری ایتا (v2.4.0)"
 
         handleIncomingShare(intent)
 
@@ -38,8 +48,8 @@ class MainActivity : AppCompatActivity() {
 
         val guideTv = TextView(this).apply {
             text = "۱. توکن ایتایار و آیدی عددی کانال را وارد و ذخیره کنید.\n" +
-                    "۲. دکمه «شروع پنل شناور» را بزنید و مجوز نمایش روی برنامه‌ها و ضبط صفحه را بدهید.\n" +
-                    "۳. وارد اپلیکیشن اینستاگرام شوید؛ قبل از اسکرین‌شات یا ضبط، اگر لینک استوری را کپی کنید کپشن به صورت خودکار پر می‌شود."
+                    "۲. دکمه «شروع پنل شناور» را بزنید و مجوزها (صدا، نمایش روی برنامه‌ها و ضبط صفحه) را بدهید.\n" +
+                    "۳. هنگام ضبط ویدیو، پنل شناور مخفی می‌شود تا در فیلم نیفتد؛ برای پایان ضبط، نوار اعلان بالا را پایین بکشید و «توقف ضبط» را بزنید."
             textSize = 13.5f
             setPadding(0, 0, 0, (16 * density).toInt())
         }
@@ -144,19 +154,12 @@ class MainActivity : AppCompatActivity() {
                 Prefs.setCropTopPercent(this@MainActivity, topSeek.progress)
                 Prefs.setCropBottomPercent(this@MainActivity, bottomSeek.progress)
 
-                if (!Settings.canDrawOverlays(this@MainActivity)) {
-                    Toast.makeText(
-                        this@MainActivity,
-                        "لطفاً مجوز «نمایش روی برنامه‌های دیگر» را فعال کنید و برگردید",
-                        Toast.LENGTH_LONG
-                    ).show()
-                    val permIntent = Intent(
-                        Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                        Uri.parse("package:$packageName")
-                    )
-                    startActivity(permIntent)
+                if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO)
+                    != PackageManager.PERMISSION_GRANTED
+                ) {
+                    audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
                 } else {
-                    startActivity(Intent(this@MainActivity, ProjectionPermissionActivity::class.java))
+                    launchProjectionIfReady()
                 }
             }
         }
@@ -175,6 +178,23 @@ class MainActivity : AppCompatActivity() {
         root.addView(stopOverlayBtn)
 
         setContentView(ScrollView(this).apply { addView(root) })
+    }
+
+    private fun launchProjectionIfReady() {
+        if (!Settings.canDrawOverlays(this)) {
+            Toast.makeText(
+                this,
+                "لطفاً مجوز «نمایش روی برنامه‌های دیگر» را فعال کنید و برگردید",
+                Toast.LENGTH_LONG
+            ).show()
+            val permIntent = Intent(
+                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                Uri.parse("package:$packageName")
+            )
+            startActivity(permIntent)
+        } else {
+            startActivity(Intent(this, ProjectionPermissionActivity::class.java))
+        }
     }
 
     override fun onNewIntent(intent: Intent?) {
