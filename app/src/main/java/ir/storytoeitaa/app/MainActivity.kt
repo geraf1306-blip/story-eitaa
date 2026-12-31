@@ -28,6 +28,7 @@ import java.io.FileOutputStream
 class MainActivity : AppCompatActivity() {
 
     private val scope = CoroutineScope(Dispatchers.Main + Job())
+    private var accStatusBtn: Button? = null
 
     private val multiPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -37,7 +38,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        title = "استوری ایتا (v2.8.0)"
+        title = "استوری ایتا (v3.0.0)"
 
         handleIncomingShare(intent)
 
@@ -50,16 +51,31 @@ class MainActivity : AppCompatActivity() {
         }
 
         val guideTv = TextView(this).apply {
-            text = "📸 اسکرین‌شات و ارسال فوری\n" +
-                    "🎥 ضبط ویدیو (دکمه قرمز ⏹ گوشه بالا چپ برای توقف سریع)\n" +
-                    "📤 ارسال آخرین ویدیوی گالری\n" +
-                    "✅ پس از زدن «ارسال به ایتا»، پنجره فوراً بسته می‌شود و ارسال در پس‌زمینه انجام می‌گردد."
+            text = "۱. ابتدا سرویس «دسترسی‌پذیری» را یک‌بار روشن کنید تا یوزرنیم و لینک دقیق استوری خودکار برداشته شود.\n" +
+                    "۲. توکن ایتایار و آیدی عددی کانال را ذخیره کرده و پنل شناور را شروع کنید.\n" +
+                    "۳. پس از عکاسی یا پایان ضبط، برنامه خودش لینک استوری را کپی می‌کند و هر دو لینک (پیج و استوری) را با تاریخ شمسی آماده می‌سازد."
             textSize = 13.5f
-            setPadding(0, 0, 0, (16 * density).toInt())
+            setPadding(0, 0, 0, (14 * density).toInt())
         }
         root.addView(guideTv)
 
-        val tokenLabel = TextView(this).apply { text = "توکن ایتایار (EitaaYar Token):" }
+        val accBtn = Button(this).apply {
+            setOnClickListener {
+                Toast.makeText(
+                    this@MainActivity,
+                    "در صفحه بازشده، «استوری ایتا» را پیدا و فعال کنید",
+                    Toast.LENGTH_LONG
+                ).show()
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+        }
+        accStatusBtn = accBtn
+        root.addView(accBtn)
+
+        val tokenLabel = TextView(this).apply {
+            text = "توکن ایتایار (EitaaYar Token):"
+            setPadding(0, (12 * density).toInt(), 0, 0)
+        }
         val tokenEt = EditText(this).apply {
             setText(Prefs.getToken(this@MainActivity))
             hint = "مثال: bot123456:..."
@@ -197,6 +213,21 @@ class MainActivity : AppCompatActivity() {
         root.addView(stopOverlayBtn)
 
         setContentView(ScrollView(this).apply { addView(root) })
+        refreshAccessibilityButton()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshAccessibilityButton()
+    }
+
+    private fun refreshAccessibilityButton() {
+        val active = StoryAccessibilityService.isEnabled()
+        accStatusBtn?.text = if (active) {
+            "✅ سرویس خواندن خودکار لینک فعال است"
+        } else {
+            "🔗 فعال‌سازی خواندن خودکار لینک استوری (کلیک کنید)"
+        }
     }
 
     private fun launchProjectionIfReady() {

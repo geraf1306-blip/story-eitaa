@@ -11,8 +11,8 @@ android {
         applicationId = "ir.storytoeitaa.app"
         minSdk = 26
         targetSdk = 33
-        versionCode = 6
-        versionName = "2.8.0"
+        versionCode = 8
+        versionName = "3.0.0"
     }
 
     signingConfigs {

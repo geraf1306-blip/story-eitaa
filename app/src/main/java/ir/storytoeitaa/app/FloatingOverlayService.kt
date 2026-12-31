@@ -27,6 +27,8 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.MediaStore
+import android.text.Editable
+import android.text.TextWatcher
 import android.util.DisplayMetrics
 import android.view.Gravity
 import android.view.MotionEvent
@@ -48,6 +50,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.abs
 
 class FloatingOverlayService : Service() {
 
@@ -272,22 +275,22 @@ class FloatingOverlayService : Service() {
         windowManager.addView(container, params)
     }
 
+    // Draggable red Stop button starting at BOTTOM CENTER
     private fun showCornerStopButton() {
         hideCornerStopButton()
         val density = resources.displayMetrics.density
-        val size = (30 * density).toInt()
+        val size = (38 * density).toInt()
+        val tapSlop = 10 * density
 
         val stopBtn = TextView(this).apply {
             text = "⏹"
             setTextColor(Color.WHITE)
-            textSize = 13f
+            textSize = 15f
             gravity = Gravity.CENTER
             background = GradientDrawable().apply {
-                setColor(Color.parseColor("#B3D32F2F"))
-                cornerRadius = 15 * density
-            }
-            setOnClickListener {
-                if (isRecording) stopRecording()
+                setColor(Color.parseColor("#CCD32F2F"))
+                setStroke((1.5f * density).toInt(), Color.WHITE)
+                cornerRadius = 19 * density
             }
         }
 
@@ -298,9 +301,46 @@ class FloatingOverlayService : Service() {
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = (8 * density).toInt()
-            y = (36 * density).toInt()
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            x = 0
+            y = (28 * density).toInt()
+        }
+
+        var initialX = 0
+        var initialY = 0
+        var initialTouchX = 0f
+        var initialTouchY = 0f
+        var moved = false
+
+        stopBtn.setOnTouchListener { _, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    initialX = params.x
+                    initialY = params.y
+                    initialTouchX = event.rawX
+                    initialTouchY = event.rawY
+                    moved = false
+                    true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = event.rawX - initialTouchX
+                    val dy = event.rawY - initialTouchY
+                    if (abs(dx) > tapSlop || abs(dy) > tapSlop) {
+                        moved = true
+                    }
+                    params.x = initialX + dx.toInt()
+                    params.y = initialY - dy.toInt()
+                    windowManager.updateViewLayout(stopBtn, params)
+                    true
+                }
+                MotionEvent.ACTION_UP -> {
+                    if (!moved && isRecording) {
+                        stopRecording()
+                    }
+                    true
+                }
+                else -> false
+            }
         }
 
         stopCornerView = stopBtn
@@ -337,6 +377,19 @@ class FloatingOverlayService : Service() {
         @Suppress("DEPRECATION")
         windowManager.defaultDisplay.getRealMetrics(dm)
         return Triple(dm.widthPixels, dm.heightPixels, dm.densityDpi)
+    }
+
+    private fun openCaptionWithAutoLink(file: File, mimeType: String) {
+        val acc = StoryAccessibilityService.instance
+        if (acc != null) {
+            acc.autoCopyStoryLink { detectedUser, clickedCopy ->
+                handler.post {
+                    showCaptionOverlay(file, mimeType, detectedUser, autoPasteClipboard = clickedCopy)
+                }
+            }
+        } else {
+            showCaptionOverlay(file, mimeType, StoryAccessibilityService.lastDetectedUsername, autoPasteClipboard = false)
+        }
     }
 
     private fun captureScreenshot() {
@@ -398,7 +451,7 @@ class FloatingOverlayService : Service() {
 
                             saveFileToGallery(file, "image/png", isVideo = false)
                             finishCapture()
-                            showCaptionOverlay(file, "image/png")
+                            openCaptionWithAutoLink(file, "image/png")
                         } else {
                             finishCapture()
                             Toast.makeText(this, "تصویر گرفته نشد؛ دوباره تلاش کنید.", Toast.LENGTH_SHORT).show()
@@ -428,6 +481,9 @@ class FloatingOverlayService : Service() {
             Toast.makeText(this, "مجوز ضبط صفحه فعال نیست.", Toast.LENGTH_SHORT).show()
             return
         }
+
+        // Capture username right before hiding overlay
+        StoryAccessibilityService.instance?.detectUsernameFromActiveWindow()
 
         overlayView?.visibility = View.GONE
 
@@ -480,7 +536,7 @@ class FloatingOverlayService : Service() {
                 withContext(Dispatchers.IO) {
                     saveFileToGallery(file, "video/mp4", isVideo = true)
                 }
-                showCaptionOverlay(file, "video/mp4")
+                openCaptionWithAutoLink(file, "video/mp4")
             } else {
                 Toast.makeText(this@FloatingOverlayService, "فایل ویدیو ذخیره نشد.", Toast.LENGTH_SHORT).show()
             }
@@ -526,7 +582,7 @@ class FloatingOverlayService : Service() {
             }
 
             if (pickedFile != null) {
-                showCaptionOverlay(pickedFile, "video/mp4")
+                openCaptionWithAutoLink(pickedFile, "video/mp4")
             } else {
                 Toast.makeText(this@FloatingOverlayService, "ویدیویی در گالری پیدا نشد.", Toast.LENGTH_SHORT).show()
             }
@@ -564,7 +620,12 @@ class FloatingOverlayService : Service() {
         captionOverlayView = null
     }
 
-    private fun showCaptionOverlay(file: File, mimeType: String) {
+    private fun showCaptionOverlay(
+        file: File,
+        mimeType: String,
+        detectedUsername: String,
+        autoPasteClipboard: Boolean
+    ) {
         dismissCaptionOverlay()
         val density = resources.displayMetrics.density
         val pad = (14 * density).toInt()
@@ -587,12 +648,12 @@ class FloatingOverlayService : Service() {
             }
             setTextColor(Color.parseColor("#263238"))
             textSize = 14f
-            setPadding(0, 0, 0, (8 * density).toInt())
+            setPadding(0, 0, 0, (6 * density).toInt())
         }
         card.addView(titleTv)
 
         val captionEt = EditText(this).apply {
-            setText(CaptionBuilder.buildDefaultCaption(this@FloatingOverlayService))
+            setText(CaptionBuilder.buildDefaultCaption(this@FloatingOverlayService, detectedUsername))
             setTextColor(Color.BLACK)
             setBackgroundColor(Color.parseColor("#F5F7FA"))
             minLines = 4
@@ -602,6 +663,60 @@ class FloatingOverlayService : Service() {
             val etPad = (8 * density).toInt()
             setPadding(etPad, etPad, etPad, etPad)
         }
+
+        val linkRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, (8 * density).toInt())
+        }
+
+        val linkEt = EditText(this).apply {
+            hint = "لینک استوری (خودکار پر می‌شود)..."
+            setTextColor(Color.BLACK)
+            setHintTextColor(Color.parseColor("#78909C"))
+            setBackgroundColor(Color.parseColor("#EEF4F8"))
+            isSingleLine = true
+            textSize = 12.5f
+            val p = (7 * density).toInt()
+            setPadding(p, p, p, p)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = (6 * density).toInt()
+            }
+        }
+
+        linkEt.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) {
+                val txt = s?.toString()?.trim().orEmpty()
+                if (txt.isNotBlank()) {
+                    Prefs.setLastStoryUrl(this@FloatingOverlayService, txt)
+                    captionEt.setText(CaptionBuilder.buildCaptionFromUrl(txt, detectedUsername))
+                }
+            }
+        })
+
+        val pasteBtn = Button(this).apply {
+            text = "📋 چسباندن"
+            textSize = 12f
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#00796B"))
+            setOnClickListener {
+                linkEt.requestFocus()
+                linkEt.setText("")
+                val pasted = linkEt.onTextContextMenuItem(android.R.id.paste)
+                if (!pasted || linkEt.text.isNullOrBlank()) {
+                    val fallback = CaptionBuilder.extractUrlFromClipboardOrSaved(this@FloatingOverlayService)
+                    if (fallback.isNotBlank()) {
+                        linkEt.setText(fallback)
+                    }
+                }
+            }
+        }
+
+        linkRow.addView(linkEt)
+        linkRow.addView(pasteBtn)
+        card.addView(linkRow)
         card.addView(captionEt)
 
         val btnRow = LinearLayout(this).apply {
@@ -629,7 +744,6 @@ class FloatingOverlayService : Service() {
 
         sendBtn.setOnClickListener {
             val captionText = captionEt.text.toString()
-            // Close immediately so user can move to the next story right away
             dismissCaptionOverlay()
             Toast.makeText(this@FloatingOverlayService, "در حال ارسال به ایتا در پس‌زمینه...", Toast.LENGTH_SHORT).show()
             scope.launch {
@@ -648,7 +762,7 @@ class FloatingOverlayService : Service() {
         card.addView(btnRow)
 
         val (screenW, _, _) = getScreenMetrics()
-        val dialogWidth = (screenW * 0.90f).toInt()
+        val dialogWidth = (screenW * 0.92f).toInt()
 
         val params = WindowManager.LayoutParams(
             dialogWidth,
@@ -665,16 +779,24 @@ class FloatingOverlayService : Service() {
         captionOverlayView = card
         windowManager.addView(card, params)
 
-        // Read clipboard AFTER overlay window gains focus (required on Android 10/11)
+        // Auto-paste the freshly copied story link once the overlay window has focus
         handler.postDelayed({
             try {
-                captionEt.requestFocus()
-                val refreshed = CaptionBuilder.buildDefaultCaption(this@FloatingOverlayService)
-                captionEt.setText(refreshed)
-                captionEt.setSelection(refreshed.length)
+                linkEt.requestFocus()
+                if (autoPasteClipboard) {
+                    linkEt.onTextContextMenuItem(android.R.id.paste)
+                }
+                if (linkEt.text.isNullOrBlank()) {
+                    val autoUrl = CaptionBuilder.extractUrlFromClipboardOrSaved(this@FloatingOverlayService)
+                    if (autoUrl.isNotBlank()) {
+                        linkEt.setText(autoUrl)
+                    } else if (detectedUsername.isNotBlank()) {
+                        captionEt.setText(CaptionBuilder.buildCaptionFromUrl("", detectedUsername))
+                    }
+                }
             } catch (_: Exception) {
             }
-        }, 180)
+        }, 220)
     }
 
     override fun onDestroy() {
