@@ -11,13 +11,27 @@ android {
         applicationId = "ir.storytoeitaa.app"
         minSdk = 26
         targetSdk = 33
-        versionCode = 2
-        versionName = "2.4.0"
+        versionCode = 5
+        versionName = "2.7.0"
+    }
+
+    signingConfigs {
+        create("fixedSign") {
+            storeFile = file("storyeitaa.p12")
+            storePassword = "storyeitaa123"
+            keyAlias = "storyeitaa"
+            keyPassword = "storyeitaa123"
+            storeType = "PKCS12"
+        }
     }
 
     buildTypes {
-        release {
+        getByName("debug") {
+            signingConfig = signingConfigs.getByName("fixedSign")
+        }
+        getByName("release") {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("fixedSign")
         }
     }
 

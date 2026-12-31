@@ -4,6 +4,7 @@ import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.text.InputType
@@ -21,20 +22,22 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import java.io.File
+import java.io.FileOutputStream
 
 class MainActivity : AppCompatActivity() {
 
     private val scope = CoroutineScope(Dispatchers.Main + Job())
 
-    private val audioPermLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission()
+    private val multiPermLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
     ) {
         launchProjectionIfReady()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        title = "استوری ایتا (v2.4.0)"
+        title = "استوری ایتا (v2.7.0)"
 
         handleIncomingShare(intent)
 
@@ -47,9 +50,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         val guideTv = TextView(this).apply {
-            text = "۱. توکن ایتایار و آیدی عددی کانال را وارد و ذخیره کنید.\n" +
-                    "۲. دکمه «شروع پنل شناور» را بزنید و مجوزها (صدا، نمایش روی برنامه‌ها و ضبط صفحه) را بدهید.\n" +
-                    "۳. هنگام ضبط ویدیو، پنل شناور مخفی می‌شود تا در فیلم نیفتد؛ برای پایان ضبط، نوار اعلان بالا را پایین بکشید و «توقف ضبط» را بزنید."
+            text = "📸 اسکرین‌شات و ارسال فوری\n" +
+                    "🎥 ضبط ویدیو با صدای داخلی (توقف از نوار اعلان بالا)\n" +
+                    "📤 ارسال آخرین ویدیوی ضبط‌شده در گالری (اگر با ضبط‌کننده خود گوشی گرفتید)"
             textSize = 13.5f
             setPadding(0, 0, 0, (16 * density).toInt())
         }
@@ -154,10 +157,25 @@ class MainActivity : AppCompatActivity() {
                 Prefs.setCropTopPercent(this@MainActivity, topSeek.progress)
                 Prefs.setCropBottomPercent(this@MainActivity, bottomSeek.progress)
 
+                val needed = mutableListOf<String>()
                 if (ContextCompat.checkSelfPermission(this@MainActivity, Manifest.permission.RECORD_AUDIO)
                     != PackageManager.PERMISSION_GRANTED
                 ) {
-                    audioPermLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                    needed.add(Manifest.permission.RECORD_AUDIO)
+                }
+                val storagePerm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    Manifest.permission.READ_MEDIA_VIDEO
+                } else {
+                    Manifest.permission.READ_EXTERNAL_STORAGE
+                }
+                if (ContextCompat.checkSelfPermission(this@MainActivity, storagePerm)
+                    != PackageManager.PERMISSION_GRANTED
+                ) {
+                    needed.add(storagePerm)
+                }
+
+                if (needed.isNotEmpty()) {
+                    multiPermLauncher.launch(needed.toTypedArray())
                 } else {
                     launchProjectionIfReady()
                 }
@@ -203,11 +221,32 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleIncomingShare(intent: Intent) {
-        if (intent.action == Intent.ACTION_SEND && intent.type == "text/plain") {
+        if (intent.action != Intent.ACTION_SEND) return
+        val type = intent.type.orEmpty()
+        if (type == "text/plain") {
             val sharedText = intent.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
             if (sharedText.contains("instagram.com", ignoreCase = true)) {
                 Prefs.setLastStoryUrl(this, sharedText)
                 Toast.makeText(this, "لینک استوری برای کپشن ذخیره شد ✅", Toast.LENGTH_SHORT).show()
+            }
+        } else if (type.startsWith("video/") || type.startsWith("image/")) {
+            @Suppress("DEPRECATION")
+            val uri = intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM) ?: return
+            try {
+                val ext = if (type.startsWith("video/")) "mp4" else "png"
+                val out = File(cacheDir, "shared_media_${System.currentTimeMillis()}.$ext")
+                contentResolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(out).use { output -> input.copyTo(output) }
+                }
+                if (out.exists() && out.length() > 0L) {
+                    val i = Intent(this, CaptionSendActivity::class.java).apply {
+                        putExtra("file_path", out.absolutePath)
+                        putExtra("mime_type", if (type.startsWith("video/")) "video/mp4" else "image/png")
+                    }
+                    startActivity(i)
+                }
+            } catch (_: Exception) {
+                Toast.makeText(this, "خواندن فایل اشتراک‌گذاری‌شده ناموفق بود.", Toast.LENGTH_SHORT).show()
             }
         }
     }

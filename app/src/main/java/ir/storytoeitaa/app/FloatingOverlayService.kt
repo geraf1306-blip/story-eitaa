@@ -7,6 +7,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.ContentUris
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -17,9 +18,7 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.hardware.display.DisplayManager
-import android.hardware.display.VirtualDisplay
 import android.media.ImageReader
-import android.media.MediaRecorder
 import android.media.projection.MediaProjection
 import android.media.projection.MediaProjectionManager
 import android.os.Build
@@ -33,14 +32,22 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.util.concurrent.atomic.AtomicBoolean
 
 class FloatingOverlayService : Service() {
 
@@ -56,14 +63,16 @@ class FloatingOverlayService : Service() {
 
     private lateinit var windowManager: WindowManager
     private var overlayView: View? = null
+    private var captionOverlayView: View? = null
     private var mediaProjection: MediaProjection? = null
 
     private var isRecording = false
-    private var mediaRecorder: MediaRecorder? = null
-    private var recordVirtualDisplay: VirtualDisplay? = null
+    private var internalRecorder: InternalScreenRecorder? = null
     private var currentVideoFile: File? = null
 
     private val handler = Handler(Looper.getMainLooper())
+    private val serviceJob = Job()
+    private val scope = CoroutineScope(Dispatchers.Main + serviceJob)
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -96,6 +105,22 @@ class FloatingOverlayService : Service() {
         }
 
         return START_STICKY
+    }
+
+    private fun hasAudioPermission(): Boolean {
+        return ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.RECORD_AUDIO
+        ) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun hasVideoReadPermission(): Boolean {
+        val perm = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            Manifest.permission.READ_MEDIA_VIDEO
+        } else {
+            Manifest.permission.READ_EXTERNAL_STORAGE
+        }
+        return ContextCompat.checkSelfPermission(this, perm) == PackageManager.PERMISSION_GRANTED
     }
 
     private fun buildNotification(recording: Boolean): Notification {
@@ -138,7 +163,14 @@ class FloatingOverlayService : Service() {
 
     private fun startAsForeground(recording: Boolean) {
         val notif = buildNotification(recording)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val types = if (hasAudioPermission()) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            } else {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            }
+            startForeground(NOTIF_ID, notif, types)
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
         } else {
             startForeground(NOTIF_ID, notif)
@@ -180,6 +212,9 @@ class FloatingOverlayService : Service() {
         val recBtn = makeIconButton("🎥", "#E3F2FD", density) {
             if (!isRecording) startRecording()
         }
+        val latestVidBtn = makeIconButton("📤", "#E8F5E9", density) {
+            sendLatestGalleryVideo()
+        }
         val settingsBtn = makeIconButton("⚙️", "#ECEFF1", density) {
             val i = Intent(this, MainActivity::class.java).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -192,6 +227,7 @@ class FloatingOverlayService : Service() {
 
         container.addView(shotBtn)
         container.addView(recBtn)
+        container.addView(latestVidBtn)
         container.addView(settingsBtn)
         container.addView(closeBtn)
 
@@ -279,9 +315,18 @@ class FloatingOverlayService : Service() {
                     reader.surface, null, null
                 )
 
-                handler.postDelayed({
+                val captured = AtomicBoolean(false)
+
+                fun finishCapture() {
+                    try { vd.release() } catch (_: Exception) {}
+                    try { reader.close() } catch (_: Exception) {}
+                    overlayView?.visibility = View.VISIBLE
+                }
+
+                reader.setOnImageAvailableListener({ r ->
+                    if (!captured.compareAndSet(false, true)) return@setOnImageAvailableListener
                     try {
-                        val image = reader.acquireLatestImage()
+                        val image = r.acquireLatestImage()
                         if (image != null) {
                             val plane = image.planes[0]
                             val buffer = plane.buffer
@@ -309,18 +354,24 @@ class FloatingOverlayService : Service() {
                             cropped.recycle()
 
                             saveFileToGallery(file, "image/png", isVideo = false)
-                            openCaptionDialog(file, "image/png")
+                            finishCapture()
+                            showCaptionOverlay(file, "image/png")
                         } else {
+                            finishCapture()
                             Toast.makeText(this, "تصویر گرفته نشد؛ دوباره تلاش کنید.", Toast.LENGTH_SHORT).show()
                         }
                     } catch (e: Exception) {
+                        finishCapture()
                         Toast.makeText(this, "خطا در اسکرین‌شات: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
-                    } finally {
-                        vd.release()
-                        reader.close()
-                        overlayView?.visibility = View.VISIBLE
                     }
-                }, 220)
+                }, handler)
+
+                handler.postDelayed({
+                    if (captured.compareAndSet(false, true)) {
+                        finishCapture()
+                        Toast.makeText(this, "زمان اسکرین‌شات تمام شد؛ دوباره بزنید.", Toast.LENGTH_SHORT).show()
+                    }
+                }, 1500)
             } catch (e: Exception) {
                 overlayView?.visibility = View.VISIBLE
                 Toast.makeText(this, "خطا: ${e.localizedMessage}", Toast.LENGTH_SHORT).show()
@@ -335,87 +386,105 @@ class FloatingOverlayService : Service() {
             return
         }
 
-        val hasAudioPerm = ContextCompat.checkSelfPermission(
-            this,
-            Manifest.permission.RECORD_AUDIO
-        ) == PackageManager.PERMISSION_GRANTED
-
-        // Hide floating overlay completely so it is NEVER in the recorded video
         overlayView?.visibility = View.GONE
 
         handler.postDelayed({
             try {
                 val (rawW, rawH, dpi) = getScreenMetrics()
-                val width = (rawW / 2) * 2
-                val height = (rawH / 2) * 2
-
                 val outFile = File(cacheDir, "story_rec_${System.currentTimeMillis()}.mp4")
                 currentVideoFile = outFile
 
-                @Suppress("DEPRECATION")
-                val mr = MediaRecorder().apply {
-                    if (hasAudioPerm) {
-                        setAudioSource(MediaRecorder.AudioSource.MIC)
-                    }
-                    setVideoSource(MediaRecorder.VideoSource.SURFACE)
-                    setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-                    setOutputFile(outFile.absolutePath)
-                    setVideoSize(width, height)
-                    setVideoEncoder(MediaRecorder.VideoEncoder.H264)
-                    if (hasAudioPerm) {
-                        setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                        setAudioEncodingBitRate(128_000)
-                        setAudioSamplingRate(44_100)
-                    }
-                    setVideoEncodingBitRate(4_500_000)
-                    setVideoFrameRate(30)
-                    prepare()
-                }
-
-                recordVirtualDisplay = mp.createVirtualDisplay(
-                    "StoryRecord",
-                    width, height, dpi,
-                    DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                    mr.surface, null, null
+                val rec = InternalScreenRecorder()
+                val withAudio = rec.start(
+                    mediaProjection = mp,
+                    rawWidth = rawW,
+                    rawHeight = rawH,
+                    dpi = dpi,
+                    outFile = outFile,
+                    tryInternalAudio = hasAudioPermission()
                 )
-
-                mr.start()
-                mediaRecorder = mr
+                internalRecorder = rec
                 isRecording = true
                 updateNotification(recording = true)
+                val audioHint = if (withAudio) "با صدای داخلی" else "بدون صدا"
+                Toast.makeText(this, "ضبط شروع شد ($audioHint)", Toast.LENGTH_SHORT).show()
             } catch (e: Exception) {
                 overlayView?.visibility = View.VISIBLE
                 Toast.makeText(this, "خطا در شروع ضبط: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
-                cleanupRecorder()
+                internalRecorder?.stop()
+                internalRecorder = null
+                isRecording = false
             }
         }, 150)
     }
 
     private fun stopRecording() {
+        val rec = internalRecorder
         val file = currentVideoFile
-        try {
-            mediaRecorder?.stop()
-        } catch (_: Exception) {
-        }
-        cleanupRecorder()
+        internalRecorder = null
+        isRecording = false
         updateNotification(recording = false)
-        overlayView?.visibility = View.VISIBLE
 
-        if (file != null && file.exists() && file.length() > 0L) {
-            saveFileToGallery(file, "video/mp4", isVideo = true)
-            openCaptionDialog(file, "video/mp4")
-        } else {
-            Toast.makeText(this, "فایل ویدیو ذخیره نشد.", Toast.LENGTH_SHORT).show()
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                try { rec?.stop() } catch (_: Exception) {}
+            }
+            overlayView?.visibility = View.VISIBLE
+            if (file != null && file.exists() && file.length() > 1024L) {
+                withContext(Dispatchers.IO) {
+                    saveFileToGallery(file, "video/mp4", isVideo = true)
+                }
+                showCaptionOverlay(file, "video/mp4")
+            } else {
+                Toast.makeText(this@FloatingOverlayService, "فایل ویدیو ذخیره نشد.", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
-    private fun cleanupRecorder() {
-        isRecording = false
-        try { recordVirtualDisplay?.release() } catch (_: Exception) {}
-        recordVirtualDisplay = null
-        try { mediaRecorder?.reset() } catch (_: Exception) {}
-        try { mediaRecorder?.release() } catch (_: Exception) {}
-        mediaRecorder = null
+    private fun sendLatestGalleryVideo() {
+        if (!hasVideoReadPermission()) {
+            Toast.makeText(this, "ابتدا از تنظیمات برنامه مجوز حافظه را بدهید.", Toast.LENGTH_LONG).show()
+            return
+        }
+        scope.launch {
+            val pickedFile = withContext(Dispatchers.IO) {
+                try {
+                    val projection = arrayOf(
+                        MediaStore.Video.Media._ID,
+                        MediaStore.Video.Media.DISPLAY_NAME
+                    )
+                    val sortOrder = "${MediaStore.Video.Media.DATE_ADDED} DESC"
+                    contentResolver.query(
+                        MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                        projection,
+                        null,
+                        null,
+                        sortOrder
+                    )?.use { cursor ->
+                        if (cursor.moveToFirst()) {
+                            val id = cursor.getLong(0)
+                            val uri = ContentUris.withAppendedId(
+                                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                                id
+                            )
+                            val out = File(cacheDir, "latest_video_${System.currentTimeMillis()}.mp4")
+                            contentResolver.openInputStream(uri)?.use { input ->
+                                FileOutputStream(out).use { output -> input.copyTo(output) }
+                            }
+                            if (out.exists() && out.length() > 0L) out else null
+                        } else null
+                    }
+                } catch (_: Exception) {
+                    null
+                }
+            }
+
+            if (pickedFile != null) {
+                showCaptionOverlay(pickedFile, "video/mp4")
+            } else {
+                Toast.makeText(this@FloatingOverlayService, "ویدیویی در گالری پیدا نشد.", Toast.LENGTH_SHORT).show()
+            }
+        }
     }
 
     private fun saveFileToGallery(file: File, mime: String, isVideo: Boolean) {
@@ -442,17 +511,131 @@ class FloatingOverlayService : Service() {
         }
     }
 
-    private fun openCaptionDialog(file: File, mimeType: String) {
-        val i = Intent(this, CaptionSendActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            putExtra("file_path", file.absolutePath)
-            putExtra("mime_type", mimeType)
+    private fun dismissCaptionOverlay() {
+        captionOverlayView?.let {
+            try { windowManager.removeView(it) } catch (_: Exception) {}
         }
-        startActivity(i)
+        captionOverlayView = null
+    }
+
+    private fun showCaptionOverlay(file: File, mimeType: String) {
+        dismissCaptionOverlay()
+        val density = resources.displayMetrics.density
+        val pad = (14 * density).toInt()
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad, pad, pad)
+            background = GradientDrawable().apply {
+                setColor(Color.WHITE)
+                setStroke((1 * density).toInt(), Color.parseColor("#CFD8DC"))
+                cornerRadius = 16 * density
+            }
+        }
+
+        val titleTv = TextView(this).apply {
+            text = if (mimeType.startsWith("video")) {
+                "🎥 ویدیو آماده ارسال به ایتا:"
+            } else {
+                "📸 عکس آماده ارسال به ایتا:"
+            }
+            setTextColor(Color.parseColor("#263238"))
+            textSize = 14f
+            setPadding(0, 0, 0, (8 * density).toInt())
+        }
+        card.addView(titleTv)
+
+        val captionEt = EditText(this).apply {
+            setText(CaptionBuilder.buildDefaultCaption(this@FloatingOverlayService))
+            setTextColor(Color.BLACK)
+            setBackgroundColor(Color.parseColor("#F5F7FA"))
+            minLines = 4
+            maxLines = 7
+            gravity = Gravity.TOP or Gravity.START
+            textSize = 13.5f
+            val etPad = (8 * density).toInt()
+            setPadding(etPad, etPad, etPad, etPad)
+        }
+        card.addView(captionEt)
+
+        val statusTv = TextView(this).apply {
+            text = ""
+            setTextColor(Color.parseColor("#1565C0"))
+            textSize = 12.5f
+            setPadding(0, (8 * density).toInt(), 0, (8 * density).toInt())
+        }
+        card.addView(statusTv)
+
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+
+        val sendBtn = Button(this).apply {
+            text = "ارسال به ایتا"
+            setTextColor(Color.WHITE)
+            setBackgroundColor(Color.parseColor("#245D83"))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = (6 * density).toInt()
+            }
+        }
+
+        val closeBtn = Button(this).apply {
+            text = "بستن"
+            setTextColor(Color.parseColor("#37474F"))
+            setBackgroundColor(Color.parseColor("#ECEFF1"))
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.7f)
+            setOnClickListener { dismissCaptionOverlay() }
+        }
+
+        sendBtn.setOnClickListener {
+            sendBtn.isEnabled = false
+            statusTv.text = "در حال ارسال به ایتایار..."
+            scope.launch {
+                val (ok, msg) = EitaaUploader.sendFile(
+                    this@FloatingOverlayService,
+                    file,
+                    mimeType,
+                    captionEt.text.toString()
+                )
+                statusTv.text = msg
+                sendBtn.isEnabled = true
+                if (ok) {
+                    Toast.makeText(this@FloatingOverlayService, msg, Toast.LENGTH_LONG).show()
+                    dismissCaptionOverlay()
+                }
+            }
+        }
+
+        btnRow.addView(sendBtn)
+        btnRow.addView(closeBtn)
+        card.addView(btnRow)
+
+        val (screenW, _, _) = getScreenMetrics()
+        val dialogWidth = (screenW * 0.90f).toInt()
+
+        val params = WindowManager.LayoutParams(
+            dialogWidth,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_DIM_BEHIND,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.CENTER
+            dimAmount = 0.5f
+            softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        }
+
+        captionOverlayView = card
+        windowManager.addView(card, params)
     }
 
     override fun onDestroy() {
-        cleanupRecorder()
+        serviceJob.cancel()
+        try { internalRecorder?.stop() } catch (_: Exception) {}
+        internalRecorder = null
+        isRecording = false
+        dismissCaptionOverlay()
         overlayView?.let {
             try { windowManager.removeView(it) } catch (_: Exception) {}
         }

@@ -24,7 +24,7 @@ class CaptionSendActivity : AppCompatActivity() {
         title = "ارسال به ایتا"
 
         val filePath = intent.getStringExtra("file_path").orEmpty()
-        val mimeType = intent.getStringExtra("mime_type") ?: "image/png"
+        val mimeType = intent.getStringExtra("mime_type") ?: "video/mp4"
         val file = File(filePath)
 
         val root = LinearLayout(this).apply {
@@ -35,9 +35,9 @@ class CaptionSendActivity : AppCompatActivity() {
 
         val infoTv = TextView(this).apply {
             text = if (mimeType.startsWith("video")) {
-                "🎥 ویدیوی استوری در گالری ذخیره شد.\nکپشن را بررسی/ویرایش کنید و بفرستید:"
+                "🎥 ویدیو آماده ارسال به ایتا:"
             } else {
-                "📸 اسکرین‌شات استوری در گالری ذخیره شد.\nکپشن را بررسی/ویرایش کنید و بفرستید:"
+                "📸 تصویر آماده ارسال به ایتا:"
             }
             textSize = 14f
         }
@@ -62,7 +62,7 @@ class CaptionSendActivity : AppCompatActivity() {
             text = "ارسال به کانال ایتا"
         }
         val closeBtn = Button(this).apply {
-            text = "بستن (فقط ذخیره در گالری)"
+            text = "بستن"
             setOnClickListener { finish() }
         }
 
@@ -88,7 +88,6 @@ class CaptionSendActivity : AppCompatActivity() {
         root.addView(sendBtn)
         root.addView(closeBtn)
 
-        val scroll = ScrollView(this).apply { addView(root) }
-        setContentView(scroll)
+        setContentView(ScrollView(this).apply { addView(root) })
     }
 }
