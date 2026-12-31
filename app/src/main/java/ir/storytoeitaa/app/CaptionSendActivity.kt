@@ -11,13 +11,15 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import java.io.File
 
 class CaptionSendActivity : AppCompatActivity() {
 
-    private val scope = CoroutineScope(Dispatchers.Main + Job())
+    companion object {
+        private val bgScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -26,6 +28,7 @@ class CaptionSendActivity : AppCompatActivity() {
         val filePath = intent.getStringExtra("file_path").orEmpty()
         val mimeType = intent.getStringExtra("mime_type") ?: "video/mp4"
         val file = File(filePath)
+        val appCtx = applicationContext
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -51,13 +54,6 @@ class CaptionSendActivity : AppCompatActivity() {
         }
         root.addView(captionEt)
 
-        val statusTv = TextView(this).apply {
-            text = ""
-            textSize = 13f
-            setPadding(0, 12, 0, 12)
-        }
-        root.addView(statusTv)
-
         val sendBtn = Button(this).apply {
             text = "ارسال به کانال ایتا"
         }
@@ -67,21 +63,12 @@ class CaptionSendActivity : AppCompatActivity() {
         }
 
         sendBtn.setOnClickListener {
-            sendBtn.isEnabled = false
-            statusTv.text = "در حال ارسال به ایتایار..."
-            scope.launch {
-                val (ok, msg) = EitaaUploader.sendFile(
-                    this@CaptionSendActivity,
-                    file,
-                    mimeType,
-                    captionEt.text.toString()
-                )
-                statusTv.text = msg
-                sendBtn.isEnabled = true
-                if (ok) {
-                    Toast.makeText(this@CaptionSendActivity, msg, Toast.LENGTH_LONG).show()
-                    finish()
-                }
+            val captionText = captionEt.text.toString()
+            Toast.makeText(appCtx, "در حال ارسال به ایتا در پس‌زمینه...", Toast.LENGTH_SHORT).show()
+            finish()
+            bgScope.launch {
+                val (_, msg) = EitaaUploader.sendFile(appCtx, file, mimeType, captionText)
+                Toast.makeText(appCtx, msg, Toast.LENGTH_LONG).show()
             }
         }
 

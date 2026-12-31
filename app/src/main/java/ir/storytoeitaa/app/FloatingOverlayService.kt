@@ -41,7 +41,7 @@ import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -63,6 +63,7 @@ class FloatingOverlayService : Service() {
 
     private lateinit var windowManager: WindowManager
     private var overlayView: View? = null
+    private var stopCornerView: View? = null
     private var captionOverlayView: View? = null
     private var mediaProjection: MediaProjection? = null
 
@@ -71,7 +72,7 @@ class FloatingOverlayService : Service() {
     private var currentVideoFile: File? = null
 
     private val handler = Handler(Looper.getMainLooper())
-    private val serviceJob = Job()
+    private val serviceJob = SupervisorJob()
     private val scope = CoroutineScope(Dispatchers.Main + serviceJob)
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -271,6 +272,48 @@ class FloatingOverlayService : Service() {
         windowManager.addView(container, params)
     }
 
+    private fun showCornerStopButton() {
+        hideCornerStopButton()
+        val density = resources.displayMetrics.density
+        val size = (30 * density).toInt()
+
+        val stopBtn = TextView(this).apply {
+            text = "⏹"
+            setTextColor(Color.WHITE)
+            textSize = 13f
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                setColor(Color.parseColor("#B3D32F2F"))
+                cornerRadius = 15 * density
+            }
+            setOnClickListener {
+                if (isRecording) stopRecording()
+            }
+        }
+
+        val params = WindowManager.LayoutParams(
+            size,
+            size,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = (8 * density).toInt()
+            y = (36 * density).toInt()
+        }
+
+        stopCornerView = stopBtn
+        windowManager.addView(stopBtn, params)
+    }
+
+    private fun hideCornerStopButton() {
+        stopCornerView?.let {
+            try { windowManager.removeView(it) } catch (_: Exception) {}
+        }
+        stopCornerView = null
+    }
+
     private fun makeIconButton(icon: String, bgHex: String, density: Float, onClick: () -> Unit): TextView {
         val size = (34 * density).toInt()
         return TextView(this).apply {
@@ -406,9 +449,11 @@ class FloatingOverlayService : Service() {
                 internalRecorder = rec
                 isRecording = true
                 updateNotification(recording = true)
+                showCornerStopButton()
                 val audioHint = if (withAudio) "با صدای داخلی" else "بدون صدا"
                 Toast.makeText(this, "ضبط شروع شد ($audioHint)", Toast.LENGTH_SHORT).show()
             } catch (e: Exception) {
+                hideCornerStopButton()
                 overlayView?.visibility = View.VISIBLE
                 Toast.makeText(this, "خطا در شروع ضبط: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
                 internalRecorder?.stop()
@@ -423,6 +468,7 @@ class FloatingOverlayService : Service() {
         val file = currentVideoFile
         internalRecorder = null
         isRecording = false
+        hideCornerStopButton()
         updateNotification(recording = false)
 
         scope.launch {
@@ -558,17 +604,10 @@ class FloatingOverlayService : Service() {
         }
         card.addView(captionEt)
 
-        val statusTv = TextView(this).apply {
-            text = ""
-            setTextColor(Color.parseColor("#1565C0"))
-            textSize = 12.5f
-            setPadding(0, (8 * density).toInt(), 0, (8 * density).toInt())
-        }
-        card.addView(statusTv)
-
         val btnRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
+            setPadding(0, (10 * density).toInt(), 0, 0)
         }
 
         val sendBtn = Button(this).apply {
@@ -589,21 +628,18 @@ class FloatingOverlayService : Service() {
         }
 
         sendBtn.setOnClickListener {
-            sendBtn.isEnabled = false
-            statusTv.text = "در حال ارسال به ایتایار..."
+            val captionText = captionEt.text.toString()
+            // Close immediately so user can move to the next story right away
+            dismissCaptionOverlay()
+            Toast.makeText(this@FloatingOverlayService, "در حال ارسال به ایتا در پس‌زمینه...", Toast.LENGTH_SHORT).show()
             scope.launch {
-                val (ok, msg) = EitaaUploader.sendFile(
+                val (_, msg) = EitaaUploader.sendFile(
                     this@FloatingOverlayService,
                     file,
                     mimeType,
-                    captionEt.text.toString()
+                    captionText
                 )
-                statusTv.text = msg
-                sendBtn.isEnabled = true
-                if (ok) {
-                    Toast.makeText(this@FloatingOverlayService, msg, Toast.LENGTH_LONG).show()
-                    dismissCaptionOverlay()
-                }
+                Toast.makeText(this@FloatingOverlayService, msg, Toast.LENGTH_LONG).show()
             }
         }
 
@@ -628,6 +664,17 @@ class FloatingOverlayService : Service() {
 
         captionOverlayView = card
         windowManager.addView(card, params)
+
+        // Read clipboard AFTER overlay window gains focus (required on Android 10/11)
+        handler.postDelayed({
+            try {
+                captionEt.requestFocus()
+                val refreshed = CaptionBuilder.buildDefaultCaption(this@FloatingOverlayService)
+                captionEt.setText(refreshed)
+                captionEt.setSelection(refreshed.length)
+            } catch (_: Exception) {
+            }
+        }, 180)
     }
 
     override fun onDestroy() {
@@ -635,6 +682,7 @@ class FloatingOverlayService : Service() {
         try { internalRecorder?.stop() } catch (_: Exception) {}
         internalRecorder = null
         isRecording = false
+        hideCornerStopButton()
         dismissCaptionOverlay()
         overlayView?.let {
             try { windowManager.removeView(it) } catch (_: Exception) {}

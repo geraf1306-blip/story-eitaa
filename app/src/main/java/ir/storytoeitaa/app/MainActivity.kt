@@ -37,7 +37,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        title = "استوری ایتا (v2.7.0)"
+        title = "استوری ایتا (v2.8.0)"
 
         handleIncomingShare(intent)
 
@@ -51,8 +51,9 @@ class MainActivity : AppCompatActivity() {
 
         val guideTv = TextView(this).apply {
             text = "📸 اسکرین‌شات و ارسال فوری\n" +
-                    "🎥 ضبط ویدیو با صدای داخلی (توقف از نوار اعلان بالا)\n" +
-                    "📤 ارسال آخرین ویدیوی ضبط‌شده در گالری (اگر با ضبط‌کننده خود گوشی گرفتید)"
+                    "🎥 ضبط ویدیو (دکمه قرمز ⏹ گوشه بالا چپ برای توقف سریع)\n" +
+                    "📤 ارسال آخرین ویدیوی گالری\n" +
+                    "✅ پس از زدن «ارسال به ایتا»، پنجره فوراً بسته می‌شود و ارسال در پس‌زمینه انجام می‌گردد."
             textSize = 13.5f
             setPadding(0, 0, 0, (16 * density).toInt())
         }
